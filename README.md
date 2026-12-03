@@ -1,74 +1,89 @@
 # OneLinerML
 
-Train and deploy ML models in one line.
+Train and serve a scikit-learn model in one line.
 
-## Install
+## Quickstart
+
+1. Install:
 
 ```bash
-pip install onelinerml
+pip install "onelinerml[serve]"
 ```
 
-## Python API
+2. Train on a CSV and start the API (the last column is the target):
 
 ```python
 import onelinerml as ml
 
-# Train on a CSV — returns a Model object
-model = ml.train("data.csv", target="price")
-# => Trained GradientBoostingRegressor | {'mse': 0.42, 'r2': 0.95}
+ml.train("data.csv").serve()
+```
 
-# Check metrics
-print(model.metrics)
+3. Predict:
 
-# Predict on new data
-model.predict({"bedrooms": 3, "sqft": 1500})
+```bash
+curl -X POST localhost:8000/predict -H 'Content-Type: application/json' \
+  -d '{"data": {"bedrooms": 3, "sqft": 1500}}'
+# {"predictions": [152547.7]}
+```
 
-# Save and load
+`pip install onelinerml` alone is enough to train and predict in Python; the `[serve]` extra adds FastAPI and uvicorn for the API server.
+
+## Python
+
+```python
+import onelinerml as ml
+from sklearn.ensemble import RandomForestRegressor
+
+model = ml.train("data.csv", target="price")          # CSV path/URL or DataFrame
+model = ml.train("data.csv", model=RandomForestRegressor(n_estimators=200))
+
+model.metrics                                         # {'mse': ..., 'r2': ...}
+model.predict(bedrooms=3, sqft=1500)                  # one value
+model.predict([{"bedrooms": 3, "sqft": 1500},
+               {"bedrooms": 2, "sqft": 900}])         # array
+
 model.save("model.joblib")
 model = ml.load("model.joblib")
-
-# Deploy as an API server
 model.serve(port=8000)
 
-# Or chain it: train and deploy in one line
-ml.train("data.csv", target="price").serve()
+ml.serve("data.csv")        # train, then serve
+ml.serve("model.joblib")    # serve a saved model
 ```
+
+`model="auto"` (default) picks a gradient boosting regressor or classifier from the target. Any scikit-learn estimator instance also works.
 
 ## CLI
 
 ```bash
-# Train and save
-onelinerml-train data.csv --target price --save-to model.joblib
-
-# Serve predictions
-onelinerml-serve model.joblib --port 8000
+onelinerml data.csv                                   # train on the last column, then serve
+onelinerml data.csv --target price --save model.joblib --no-serve
+onelinerml model.joblib --port 8000                   # serve a saved model
 ```
 
-## API Endpoints
+Options: `--target`, `--save PATH`, `--no-serve`, `--host` (default `0.0.0.0`), `--port` (default `8000`).
 
-Once served, the API exposes:
+## API
 
-- `GET /` — welcome message
-- `GET /health` — health check
-- `POST /predict` — send `{"data": [{"col1": val, ...}]}`, get `{"predictions": [...]}`
+- `GET /health` returns `{"status": "ok", "model": "GradientBoostingRegressor"}`.
+- `POST /predict` takes `{"data": {...}}` (one row) or `{"data": [{...}, ...]}` (many rows) and returns `{"predictions": [...]}`. Missing feature columns return 422.
 
-## Supported Models
+To run the API with uvicorn directly:
 
-| Name | Type |
-|------|------|
-| `auto` (default) | Auto-detects regression vs classification |
-| `linear_regression` | Linear Regression |
-| `random_forest` | Random Forest Regressor |
-| `gradient_boosting` | Gradient Boosting Regressor |
-| `logistic_regression` | Logistic Regression |
-| `random_forest_classifier` | Random Forest Classifier |
-| `gradient_boosting_classifier` | Gradient Boosting Classifier |
-
-Pass extra parameters to the estimator:
-
-```python
-ml.train("data.csv", target="price", model="random_forest", n_estimators=200)
+```bash
+ONELINERML_MODEL_PATH=model.joblib uvicorn onelinerml.api:app --port 8000
 ```
+
+See [USER_GUIDE.md](USER_GUIDE.md) for details.
+
+## Upgrading from 0.2
+
+- Model names (`"random_forest"`, `"logistic_regression"`, ...) are replaced by estimator objects: `model=RandomForestRegressor()`.
+- `**model_params` is removed: pass parameters to the estimator, e.g. `RandomForestRegressor(n_estimators=200)`.
+- `onelinerml-train` and `onelinerml-serve` are replaced by one command, `onelinerml`. `--save-to` is now `--save`.
+- `GET /` is removed; use `GET /health`.
+- FastAPI and uvicorn are now an extra: `pip install "onelinerml[serve]"`.
+- Predicting a single row (dict or keyword arguments) returns a value, not an array.
+- The target defaults to the last column instead of a column named `"target"`.
 
 ## License
 

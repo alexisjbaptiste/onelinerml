@@ -1,30 +1,28 @@
+"""Prediction API: GET /health, POST /predict. Needs: pip install onelinerml[serve]"""
+import os
 from contextlib import asynccontextmanager
+from typing import Any, Dict, List, Union
 
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
 
+class PredictRequest(BaseModel):
+    data: Union[List[Dict[str, Any]], Dict[str, Any]]
+
+
 def create_app(model=None):
-    """Create a FastAPI app for serving predictions from a Model."""
+    """FastAPI app for a Model. With no model, loads $ONELINERML_MODEL_PATH (default model.joblib)."""
     state = {"model": model}
 
     @asynccontextmanager
     async def lifespan(app):
         if state["model"] is None:
-            import os
-            from onelinerml.model import Model
-            path = os.getenv("ONELINERML_MODEL_PATH", "model.joblib")
-            state["model"] = Model.load(path)
+            from onelinerml.core import load
+            state["model"] = load(os.getenv("ONELINERML_MODEL_PATH", "model.joblib"))
         yield
 
-    app = FastAPI(lifespan=lifespan)
-
-    class PredictRequest(BaseModel):
-        data: list
-
-    @app.get("/")
-    async def root():
-        return {"message": "OneLinerML API"}
+    app = FastAPI(title="OneLinerML", lifespan=lifespan)
 
     @app.get("/health")
     async def health():
@@ -36,16 +34,14 @@ def create_app(model=None):
         m = state["model"]
         if m is None:
             raise HTTPException(status_code=503, detail="No model loaded")
+        rows = [req.data] if isinstance(req.data, dict) else req.data
         try:
-            preds = m.predict(req.data)
-            return {"predictions": preds.tolist()}
+            return {"predictions": m.predict(rows).tolist()}
         except ValueError as e:
             raise HTTPException(status_code=422, detail=str(e))
-        except Exception as e:
-            raise HTTPException(status_code=500, detail=f"Prediction error: {e}")
 
     return app
 
 
-# Default app for uvicorn CLI usage: uvicorn onelinerml.api:app
+# For `uvicorn onelinerml.api:app` with ONELINERML_MODEL_PATH set
 app = create_app()

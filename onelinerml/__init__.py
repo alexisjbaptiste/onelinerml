@@ -1,6 +1,9 @@
-from onelinerml.model import Model
-from onelinerml.train import train
+"""OneLinerML: train and serve a scikit-learn model in one line.
 
-load = Model.load
+    import onelinerml as ml
+    ml.train("data.csv").serve()
+"""
+from onelinerml.core import Model, load, serve, train
 
-__all__ = ["train", "load", "Model"]
+__version__ = "0.3.0"
+__all__ = ["train", "serve", "load", "Model"]

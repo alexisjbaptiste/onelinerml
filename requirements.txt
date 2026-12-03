@@ -1,6 +1,9 @@
 pandas
+numpy
 scikit-learn
+joblib
 fastapi
 uvicorn
-joblib
-numpy
+# dev
+pytest
+httpx
