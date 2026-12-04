@@ -1,23 +1,18 @@
-from setuptools import setup, find_packages
+from pathlib import Path
+
+from setuptools import find_packages, setup
 
 setup(
     name="onelinerml",
-    version="0.2.0",
-    description="Train and deploy ML models in one line.",
-    packages=find_packages(),
+    version="0.3.0",
+    description="Train and serve ML models in one line.",
+    long_description=Path(__file__).with_name("README.md").read_text(encoding="utf-8"),
+    long_description_content_type="text/markdown",
+    url="https://github.com/alexisjbaptiste/onelinerml",
+    license="MIT",
+    packages=find_packages(exclude=["tests"]),
     python_requires=">=3.8",
-    install_requires=[
-        "pandas",
-        "scikit-learn",
-        "fastapi",
-        "uvicorn",
-        "joblib",
-        "numpy",
-    ],
-    entry_points={
-        "console_scripts": [
-            "onelinerml-train=onelinerml.train:main",
-            "onelinerml-serve=onelinerml.serve:main",
-        ]
-    },
+    install_requires=["pandas", "numpy", "scikit-learn", "joblib"],
+    extras_require={"serve": ["fastapi", "uvicorn"]},
+    entry_points={"console_scripts": ["onelinerml=onelinerml.core:main"]},
 )
