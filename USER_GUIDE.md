@@ -1,213 +1,225 @@
 # OneLinerML User Guide
 
-OneLinerML trains a scikit-learn model on a CSV or DataFrame, with preprocessing included, and serves it as a prediction API.
+OneLinerML turns a CSV into a prediction API: locally with one command, or on Google Cloud Run with one extra word.
+
+```bash
+onelinerml houses.csv            # http://localhost:8000/predict
+onelinerml houses.csv --deploy   # public https://….run.app/predict
+```
+
+The examples below use [`examples/houses.csv`](examples/houses.csv) (in this repo), 200 rows and the columns `bedrooms`, `sqft`, `area` (text: `downtown`, `suburb`, `rural`) and `price`.
+
+## Install
+
+```bash
+pip install onelinerml
+```
+
+Requires Python 3.8+. Installs pandas, numpy, scikit-learn, joblib, fastapi and uvicorn. `pip install "onelinerml[serve]"` still works (the extra is kept and empty).
+
+## 1. Train and serve
+
+```bash
+onelinerml houses.csv
+```
 
 ```python
 import onelinerml as ml
 
-ml.train("data.csv").serve()
+ml.serve("houses.csv")             # or ml.serve(df) with a pandas DataFrame
+ml.serve("houses.csv", target="price", port=9000)
 ```
 
-## Installation
+Output:
 
-```bash
-pip install onelinerml             # train, predict, save, load
-pip install "onelinerml[serve]"    # adds FastAPI + uvicorn for the API server
+```
+Trained on 200 rows → predicting "price" (R² 0.99)
+API ready: http://localhost:8000/predict
 ```
 
-Requires Python 3.8+. Dependencies: pandas, numpy, scikit-learn, joblib.
+The server listens on `0.0.0.0` and runs until you stop it (Ctrl+C). `ml.serve` also accepts a trained `Model` (from `ml.train`), in which case it serves it without retraining.
 
-## 1. Train
+### What gets predicted
+
+The target is the last column of the CSV, unless you pass `--target` / `target=`. Rows with an empty target are dropped. An unknown column name stops with an error listing the available columns.
+
+### Which model
+
+By default (`model="auto"`) OneLinerML picks from the target:
+
+- **Regression** (`GradientBoostingRegressor`): a numeric target that is a float, or an integer with more than 10 distinct values. Scored with R².
+- **Classification** (`GradientBoostingClassifier`): anything else (text labels, integers with 10 or fewer distinct values). Scored with accuracy.
+
+For example, predicting `area` from the same file is a classification:
 
 ```python
-model = ml.train("data.csv")
-# Trained GradientBoostingRegressor on 'price' | {'mse': 3711004.5241, 'r2': 0.9994}
+ml.train("houses.csv", target="area")
+# Model(predicting 'area', accuracy 62%, 200 rows)
 ```
 
-`ml.train(data, target=None, model="auto", test_size=0.2, random_state=42, save_to=None)`
-
-| Argument | Meaning |
-|---|---|
-| `data` | CSV path or URL (read with `pandas.read_csv`), or a pandas DataFrame |
-| `target` | Column to predict. Default: the last column |
-| `model` | `"auto"` or any scikit-learn estimator instance |
-| `test_size` | Share of rows held out to compute metrics (default 0.2) |
-| `random_state` | Seed for the train/test split (default 42) |
-| `save_to` | If set, also save the trained model to this path |
-
-### Choose the target
-
-```python
-model = ml.train("data.csv", target="price")
-```
-
-An unknown column raises `ValueError` listing the available columns.
-
-### Use a DataFrame
-
-```python
-import pandas as pd
-
-df = pd.read_csv("data.csv")
-model = ml.train(df, target="price", test_size=0.3, random_state=1)
-```
-
-### Choose a model
-
-With `model="auto"` (the default), OneLinerML decides between regression and classification from the target:
-
-- Regression (`GradientBoostingRegressor`): a numeric target that is float, or integer with more than 10 distinct values.
-- Classification (`GradientBoostingClassifier`): anything else (text labels, integers with 10 or fewer distinct values).
-
-To use another algorithm, pass any scikit-learn estimator instance, with its parameters:
+In Python you can pass any scikit-learn estimator instead:
 
 ```python
 from sklearn.ensemble import RandomForestRegressor
 
-model = ml.train("data.csv", target="price",
-                 model=RandomForestRegressor(n_estimators=200))
+ml.train("houses.csv", model=RandomForestRegressor(random_state=0))
+# Model(predicting 'price', R² 0.97, 200 rows)
 ```
 
-The estimator is cloned before fitting, so the object you pass is left untouched. Any other string than `"auto"` raises `ValueError`.
+The estimator is cloned, so the object you pass is not modified. The command line always uses `auto`.
 
 ### Preprocessing
 
-Built automatically from the training columns:
+Built in, applied the same way at training and prediction time:
 
-- Numeric columns: missing values filled with the mean, then standardised (`StandardScaler`).
-- All other columns: missing values filled with the most frequent value, then one-hot encoded. Categories not seen in training are ignored at prediction time.
+- **Numeric columns**: missing values filled with the column mean, then standardised.
+- **All other columns**: treated as text, missing values filled with the most frequent value, then one-hot encoded. A category never seen in training is ignored (all zeros) rather than raising an error.
 
-The data is split into train and test sets before preprocessing is fitted, so test rows never leak into training.
+### Score, then refit
 
-### Metrics
+The score is measured on 20% of the rows held out (fixed seed, `random_state=42`) using a copy of the pipeline trained on the other 80%. The model you then use or serve is refit on **all** rows. The printed `R² 0.99` (or `accuracy 62%`) is that held-out score.
 
-Computed on the held-out test set and stored in `model.metrics`, rounded to 4 decimals:
+## 2. Use the API
 
-- Regression: `{"mse": ..., "r2": ...}`
-- Classification: `{"accuracy": ..., "f1": ...}` (weighted F1)
+### POST /predict
 
-```python
-print(model.metrics)
-```
+The body is the row itself, as JSON. No `Content-Type` header is needed, so plain `curl -d` works.
 
-## 2. Predict
-
-Pass the feature columns (every column except the target):
-
-```python
-model.predict(bedrooms=3, sqft=1500)              # one value
-model.predict({"bedrooms": 3, "sqft": 1500})      # one value
-
-model.predict([                                   # numpy array
-    {"bedrooms": 3, "sqft": 1500},
-    {"bedrooms": 2, "sqft": 900},
-])
-model.predict(df.drop(columns="price"))           # numpy array
-```
-
-A single row (keyword arguments or a dict) returns a plain Python value. A list of dicts or a DataFrame returns an array. Missing feature columns raise `ValueError("Missing columns: [...]")`. Passing both a dict/list/DataFrame and keyword arguments raises `ValueError`.
-
-## 3. Save and load
-
-The estimator, preprocessing, metrics, target and feature columns are saved in one joblib file:
-
-```python
-model.save("model.joblib")
-model = ml.load("model.joblib")
-
-# or save while training
-model = ml.train("data.csv", save_to="model.joblib")
-```
-
-`model.save()` and `ml.load()` default to `model.joblib`.
-
-## 4. Serve an API
-
-Serving needs `pip install "onelinerml[serve]"`; without it, `serve()` raises an `ImportError` saying so.
-
-### From Python
-
-```python
-model.serve(port=8000)                   # host defaults to 0.0.0.0
-
-ml.serve("data.csv", target="price")     # train, then serve
-ml.serve("model.joblib")                 # serve a saved model
-ml.serve(model)                          # serve a Model object
-```
-
-`ml.serve()` accepts `host`, `port`, and when it trains, the same arguments as `ml.train()` (`target`, `model`, `test_size`, ...). A source ending in `.joblib` is loaded; anything else is trained on.
-
-### From the command line
+One row:
 
 ```bash
-onelinerml data.csv                                    # train on the last column, then serve
-onelinerml data.csv --target price --port 9000
-onelinerml data.csv --target price --save model.joblib --no-serve   # train and save only
-onelinerml model.joblib                                # serve a saved model
+curl -X POST localhost:8000/predict -d '{"bedrooms": 3, "sqft": 1500, "area": "downtown"}'
+# {"prediction":408009.43217648537}
 ```
 
-| Option | Meaning |
+Several rows (a JSON list):
+
+```bash
+curl -X POST localhost:8000/predict \
+  -d '[{"bedrooms": 3, "sqft": 1500, "area": "downtown"}, {"bedrooms": 2, "sqft": 900, "area": "rural"}]'
+# {"predictions":[408009.43217648537,238827.03673605926]}
+```
+
+Every training column (except the target) must be present in every row. Extra keys are ignored.
+
+### Errors (HTTP 422)
+
+| Request | Response |
 |---|---|
-| `--target COLUMN` | Column to predict (default: last column) |
-| `--save PATH` | Also save the trained model to PATH |
-| `--no-serve` | Train only, don't start the API |
-| `--host` | Default `0.0.0.0` |
-| `--port` | Default `8000` |
+| A column is missing: `{"bedrooms": 3}` | `{"detail":"Missing columns: ['sqft', 'area']"}` |
+| Body is not JSON: `hello` | `{"detail":"Body must be JSON, e.g. {\"bedrooms\": 3}"}` |
+| Not an object or a non-empty list of objects: `[]` | `{"detail":"send one row as a JSON object, or a list of objects"}` |
 
-### With uvicorn
-
-The module `onelinerml.api` exposes an `app` that loads the model at startup from `ONELINERML_MODEL_PATH` (default `model.joblib`):
+### GET /health
 
 ```bash
-ONELINERML_MODEL_PATH=model.joblib uvicorn onelinerml.api:app --host 0.0.0.0 --port 8000
+curl localhost:8000/health
+# {"status":"ok","predicts":"price","columns":["bedrooms","sqft","area"]}
 ```
 
-To embed the API in your own code, `onelinerml.api.create_app(model)` returns a FastAPI app for a given `Model`.
+FastAPI's interactive docs are also available at `/docs`.
 
-### Endpoints
+## 3. Use the model in Python
 
-`GET /health`
+```python
+import onelinerml as ml
 
-```json
-{"status": "ok", "model": "GradientBoostingRegressor"}
+model = ml.train("houses.csv")      # CSV path/URL or DataFrame; target=None, model="auto", random_state=42
+model                               # Model(predicting 'price', R² 0.99, 200 rows)
+model.score                         # 0.9894860446335854
+model.target                        # 'price'
+model.columns                       # ['bedrooms', 'sqft', 'area']
+model.rows                          # 200
+
+model.predict(bedrooms=3, sqft=1500, area="downtown")     # 408009.43217648537
+model.predict({"bedrooms": 3, "sqft": 1500, "area": "downtown"})   # same, from a dict
+model.predict([{"bedrooms": 3, "sqft": 1500, "area": "downtown"},
+               {"bedrooms": 2, "sqft": 900, "area": "rural"}])
+# [408009.43217648537, 238827.03673605926]
 ```
 
-`POST /predict` with one row:
+A dict or keyword arguments return one value; a list of dicts returns a list. A missing column raises `ValueError: Missing columns: [...]`. The underlying scikit-learn pipeline is `model.pipeline`.
+
+## 4. Deploy to Google Cloud Run
 
 ```bash
-curl -X POST localhost:8000/predict -H 'Content-Type: application/json' \
-  -d '{"data": {"bedrooms": 3, "sqft": 1500}}'
-# {"predictions": [152547.7]}
+onelinerml houses.csv --deploy
 ```
 
-or several rows:
+```python
+url = ml.deploy("houses.csv")       # target=None, region="europe-west1", project=None, service=None
+```
+
+Output ends with:
+
+```
+Deployed: https://….run.app/predict
+```
+
+Then call it exactly like the local API:
 
 ```bash
-curl -X POST localhost:8000/predict -H 'Content-Type: application/json' \
-  -d '{"data": [{"bedrooms": 3, "sqft": 1500}, {"bedrooms": 2, "sqft": 900}]}'
-# {"predictions": [152547.7, 94612.3]}
+curl -X POST https://….run.app/predict -d '{"bedrooms": 3, "sqft": 1500, "area": "downtown"}'
 ```
 
-`predictions` is always a list. A request with missing feature columns returns `422` with `{"detail": "Missing columns: [...]"}`.
+### Before the first deploy
 
-## 5. Production tips
+1. Install the Google Cloud CLI: https://cloud.google.com/sdk/docs/install
+2. `gcloud auth login`
+3. `gcloud config set project YOUR_PROJECT_ID` (or pass `--project`)
 
-- Save the model with `--save` or `save_to`, then serve the `.joblib` file rather than retraining on every start.
-- Run behind a process manager (Docker, systemd, Kubernetes) and a reverse proxy (NGINX, Caddy) for TLS.
-- Keep model files on a persistent volume.
+If `gcloud` is missing, you are not logged in, or no project is set, the command stops and prints which of these to run.
 
-## Upgrading from 0.2
+### What it does
 
-| 0.2 | 0.3 |
-|---|---|
-| `model="random_forest"` (named models) | `model=RandomForestRegressor()` (estimator objects) |
-| `ml.train(..., n_estimators=200)` (`**model_params`) | `model=RandomForestRegressor(n_estimators=200)` |
-| `onelinerml-train data.csv --save-to m.joblib` | `onelinerml data.csv --save m.joblib --no-serve` |
-| `onelinerml-serve m.joblib` | `onelinerml m.joblib` |
-| `GET /` | removed; use `GET /health` |
-| FastAPI + uvicorn installed by default | `pip install "onelinerml[serve]"` |
-| Single-row predict returns an array | returns a value |
-| Target defaults to a column named `"target"` | defaults to the last column |
+1. Trains the model locally first and prints the score, so a bad CSV or target fails in seconds, not after a cloud build.
+2. Builds a container from the OneLinerML package source plus your CSV (`python:3.11-slim`, pandas, numpy, scikit-learn, joblib, fastapi, uvicorn). The model is trained inside the container at build time, so it starts serving without retraining.
+3. Deploys it with `gcloud run deploy --source` as a Cloud Run service named `onelinerml-<csv name>` (for `houses.csv`: `onelinerml-houses`), with public access (`--allow-unauthenticated`), minimum instances 0 and 1 GiB of memory. This takes 2 to 4 minutes.
+4. Prints the service URL with `/predict` (`ml.deploy` also returns it).
+
+Options: `--region` (default `europe-west1`), `--project` (default: gcloud's current project). In Python, `service=` sets a different service name. Deploying the same CSV again updates the same service.
+
+### Cost
+
+With minimum instances at 0, the service scales to zero when nobody calls it, so an idle API costs essentially nothing; you pay Cloud Run's per-request compute while it serves, plus the container image stored in your project. The first request after an idle period is slower (cold start).
+
+### The URL is public
+
+Anyone with the URL can call `/predict`. Do not deploy data you would not want exposed through predictions.
+
+### Delete a deployed service
+
+```bash
+gcloud run services delete onelinerml-houses --region europe-west1
+```
+
+Use the service name printed during the deploy, and the region you deployed to.
+
+## Command reference
+
+```
+onelinerml CSV [--target COLUMN] [--port PORT] [--deploy] [--region REGION] [--project PROJECT]
+```
+
+| Option | Default | Meaning |
+|---|---|---|
+| `CSV` | | CSV file or URL to train on |
+| `--target` | last column | Column to predict |
+| `--port` | `8000` | Local port |
+| `--deploy` | off | Deploy a public API to Cloud Run instead of serving locally |
+| `--region` | `europe-west1` | Cloud Run region (with `--deploy`) |
+| `--project` | gcloud's | Google Cloud project (with `--deploy`) |
+
+`python -m onelinerml` works the same as `onelinerml`.
+
+## Upgrading from 0.3
+
+- The `/predict` body is the row itself: `{"bedrooms": 3, ...}` instead of `{"data": {...}}`.
+- One row returns `{"prediction": x}`; a list of rows returns `{"predictions": [...]}`.
+- `GET /health` returns `{"status": "ok", "predicts": ..., "columns": [...]}`.
+- FastAPI and uvicorn are default dependencies; the `[serve]` extra is kept, empty.
+- Removed: `ml.load`, `Model.save`, `Model.serve`, `save_to`, `test_size`, `--save` / `--no-serve` as user options. `onelinerml model.joblib` is no longer documented.
+- `model.metrics` is replaced by `model.score` (R² or accuracy on 20% held-out rows); the served model is then refit on all rows.
 
 ## License
 
